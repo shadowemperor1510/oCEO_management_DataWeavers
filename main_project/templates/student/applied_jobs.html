@@ -97,7 +97,7 @@
             {% endfor %}
             <td>
                 <form action="/student/applied_jobs" method="post">
-                    <input type="hidden" name="application_id" value="{{ job_data[0][0] }}">
+                    <input type="hidden" name="application_id" value="{{ job[0] }}">
                     <button type="submit" name="submit_button" value="cancel_application">Cancel Application</button>
                 </form>
             </td>
