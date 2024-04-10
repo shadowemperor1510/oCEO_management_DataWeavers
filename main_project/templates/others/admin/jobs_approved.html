@@ -74,6 +74,9 @@
         <h2>Dashboard</h2>
         <a href="/{{type}}/after_login_other">Home Page</a><br>
         <a href="/{{type}}/review_application">Review Application</a><br>
+        {% if type == 'sa_js' %}
+        <a href="/{{type}}/timecard_for_payment">Time Card for Review</a><br>
+        {% endif %}
         <a href="/{{type}}/logout">Logout</a><br>
 
     </div>
