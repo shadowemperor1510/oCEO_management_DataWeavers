@@ -25,6 +25,64 @@ body {
 .sidebar h2 {
     margin-top: 0; /* Remove the top margin for the dashboard heading */
 }
+
+/* .sidebar > button {
+    background-color: #333;
+    color: white;
+    border: none;
+    padding: 10px 20px;
+    text-decoration: none;
+    display: inline;
+    margin-top: 20px;
+    border-radius: 5px;
+    box-shadow: 0 0 5px rgba(0, 0, 0, 0.2);
+    transition: box-shadow 0.3s ease;
+}
+
+.sidebar > button::after {
+    content: '\25BC';
+    display: inline-block;
+    margin-left: 5px;
+    transition: transform 0.3s ease;
+}
+
+.sidebar > button.collapsed::after {
+    transform: rotate(-90deg);
+}
+
+.sidebar > .sub-links {
+    display: none;
+}
+
+.sidebar > button.collapsed ~ .sub-links {
+    display: block;
+    animation: slide-down 0.3s ease;
+}
+
+@keyframes slide-down {
+    0% {
+        transform: translateY(-10px);
+        opacity: 0;
+    }
+    100% {
+        transform: translateY(0);
+        opacity: 1;
+    }
+}
+*/
+
+.sidebar > .sub-links{
+    color: white;
+    text-decoration: none;
+    display: block;
+    /* padding: 10px 20px; */
+    margin-left: 30px;
+    /* padding-bottom: 10px; */
+    background-color: #333;
+    transition: background-color 0.3s ease;
+    border-radius: 5px;
+} 
+
 .main-content-above{
     /* margin-top: 80px; */
     padding-top: 80px;

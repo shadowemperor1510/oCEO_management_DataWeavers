@@ -30,4 +30,11 @@ function toggleMenu() {
     var menuIcon = document.querySelector('.menu-icon');
     sidebar.classList.toggle('open');
     menuIcon.classList.toggle('open');
+    // add transition effect - when clicked on anywhere in the document, sidebar should close
+    document.addEventListener('click', function(event) {
+        if (!event.target.closest('#sidebar') && !event.target.closest('.menu-icon')) {
+            sidebar.classList.remove('open');
+            menuIcon.classList.remove('open');
+        }
+    });
 }
