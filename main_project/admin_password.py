@@ -1,10 +1,16 @@
-from flask import Flask
+"""Generate a bcrypt hash for a staff (`other` table) password.
+
+Usage: python admin_password.py   (you will be prompted; nothing is echoed)
+Then run in MySQL:  UPDATE other SET password='<hash>' WHERE email='<email>';
+"""
+from getpass import getpass
 from flask_bcrypt import Bcrypt
 
-app = Flask(__name__)
-bcrypt = Bcrypt(app)
+bcrypt = Bcrypt()
 
-plaintext_password = "admin"
-hashed_password = bcrypt.generate_password_hash(plaintext_password).decode("utf-8")
-print("hashed password")
-print(hashed_password)
+pw = getpass("New password: ")
+if len(pw) < 12:
+    raise SystemExit("Use at least 12 characters.")
+if pw != getpass("Repeat password: "):
+    raise SystemExit("Passwords do not match.")
+print(bcrypt.generate_password_hash(pw).decode("utf-8"))

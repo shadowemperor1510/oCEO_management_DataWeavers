@@ -1,0 +1,23 @@
+# Secrets - never commit
+.env
+*.env
+!.env.example
+client_secret*.json
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# Database dumps with real data
+*.local.sql
+backups/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

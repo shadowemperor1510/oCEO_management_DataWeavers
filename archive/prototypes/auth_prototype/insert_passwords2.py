@@ -13,8 +13,8 @@ github_query = '''
 create a python code which will generate 70 random passwords following the regex /^(?=.*[!@#$%^&*])[a-zA-Z0-9!@#$%^&*]{8,}$/, then create their hashed version using bcrypt  and these hashed strings into password column of applied_student_test in the database db'''
 
 app.config["MYSQL_HOST"] = "localhost"
-app.config["MYSQL_USER"] = "REDACTED"
-app.config["MYSQL_PASSWORD"] = "REDACTED"
+app.config["MYSQL_USER"] = 'REDACTED'
+app.config["MYSQL_PASSWORD"] = 'REDACTED'
 app.config["MYSQL_DB"] = "oceo_management"
 
 db = MySQL(app)

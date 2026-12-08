@@ -8,8 +8,8 @@ app = Flask(__name__)
 bcrypt = Bcrypt(app)
 
 app.config["MYSQL_HOST"] = "localhost"
-app.config["MYSQL_USER"] = "REDACTED"
-app.config["MYSQL_PASSWORD"] = "REDACTED"
+app.config["MYSQL_USER"] = 'REDACTED'
+app.config["MYSQL_PASSWORD"] = 'REDACTED'
 app.config["MYSQL_DB"] = "oceo_management"
 
 db = MySQL(app)

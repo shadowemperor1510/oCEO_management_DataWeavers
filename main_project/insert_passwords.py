@@ -4,18 +4,22 @@ from flask_bcrypt import Bcrypt
 import random
 import re
 import string
+import os
+from dotenv import load_dotenv
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 app = Flask(__name__)
 bcrypt = Bcrypt(app)
-app.secret_key = 'REDACTED'
+app.secret_key = os.environ["FLASK_SECRET_KEY"]
 
 github_query = '''
 create a python code which will generate 70 random passwords following the regex /^(?=.*[!@#$%^&*])[a-zA-Z0-9!@#$%^&*]{8,}$/, then create their hashed version using bcrypt  and these hashed strings into password column of applied_student_test in the database db'''
 
-app.config["MYSQL_HOST"] = "localhost"
-app.config["MYSQL_USER"] = "REDACTED"
-app.config["MYSQL_PASSWORD"] = "REDACTED"
-app.config["MYSQL_DB"] = "oceo_management"
+app.config["MYSQL_HOST"] = os.environ.get("MYSQL_HOST", "localhost")
+app.config["MYSQL_USER"] = os.environ["MYSQL_USER"]
+app.config["MYSQL_PASSWORD"] = os.environ["MYSQL_PASSWORD"]
+app.config["MYSQL_DB"] = os.environ.get("MYSQL_DB", "oceo_management")
 
 db = MySQL(app)
 
@@ -69,5 +73,5 @@ def index():
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=False)
 
