@@ -21,3 +21,7 @@ backups/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local-only files (demo credentials, etc.)
+*.local.txt
+*.local.*

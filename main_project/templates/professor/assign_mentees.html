@@ -103,6 +103,7 @@
 </style>
 <body>
     <form action="/professor/assign_mentees/{{job_id}}&{{roll_number}}" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <!-- <label for="mentor_roll_number">Mentor Roll Number:</label> -->
         <!-- <input type="text" id="mentor_roll_number" name="mentor_roll_number" value="add mentor roll number"><br><br> -->
         

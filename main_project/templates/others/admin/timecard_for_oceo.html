@@ -122,6 +122,7 @@
                 {% endfor %}
                 <td>
                     <form action="/{{type}}/timecard_for_oceo_coordinator" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <input type="hidden" name="job_id" value="{{ job[0] }}">
                         <input type="hidden" name="roll_number" value="{{ job[1] }}">
                         <input type="hidden" name="month" value="{{ job[2] }}">

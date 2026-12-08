@@ -17,6 +17,7 @@
 </head>
 <body>
     <form method="POST" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <h1>Create User</h1>
 
         {% if created %}

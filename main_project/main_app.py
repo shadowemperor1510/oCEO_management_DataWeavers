@@ -7,6 +7,8 @@ import os
 import re
 import secrets
 from dotenv import load_dotenv
+from flask_wtf.csrf import CSRFProtect, CSRFError
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 # Load settings from a .env file next to this script (never commit .env).
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
@@ -37,7 +39,55 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SESSION_COOKIE_SECURE", "1") == "1"
 app.config["PERMANENT_SESSION_LIFETIME"] = datetime.timedelta(hours=2)
 
+# Reject request bodies over 2 MB (profile images are the largest upload).
+app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
+
+# When running behind a reverse proxy (nginx / Caddy / a hosting platform) that terminates HTTPS,
+# trust its X-Forwarded-* headers so Flask knows the original request was https.
+if os.environ.get("BEHIND_PROXY", "0") == "1":
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
+# Every POST form must carry the session's CSRF token ({{ csrf_token() }} in templates).
+csrf = CSRFProtect(app)
+
 db = MySQL(app)
+
+
+@app.errorhandler(CSRFError)
+def handle_csrf_error(e):
+    return render_template("errorpage.html",
+                           error_message="Your form expired or was not sent from this site. Go back, refresh the page and try again."), 400
+
+
+@app.errorhandler(413)
+def handle_too_large(e):
+    return render_template("errorpage.html", error_message="The uploaded file is too large (limit 2 MB)."), 413
+
+
+@app.after_request
+def set_security_headers(response):
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if app.config["SESSION_COOKIE_SECURE"]:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    # Pages are personal data: don't let browsers or proxies cache them (static files excluded).
+    if request.endpoint != "static":
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+MIN_PASSWORD_LENGTH = 10
+
+
+def password_problem(password):
+    """Return an error message if the new password is too weak, else None."""
+    if not password or len(password) < MIN_PASSWORD_LENGTH:
+        return f"New password must be at least {MIN_PASSWORD_LENGTH} characters."
+    if len(password) > 72:  # bcrypt ignores anything past 72 bytes
+        return "New password must be 72 characters or fewer."
+    return None
 
 # ------------------------------------------------------------------------------------------------------
 # ACCESS CONTROL
@@ -747,6 +797,9 @@ def change_password():
             hashed_password = cursor.fetchone()[0]
             cursor.close()
             if bcrypt.check_password_hash(hashed_password, old_password):
+                problem = password_problem(new_password)
+                if problem:
+                    return render_template("errorpage.html", error_message=problem)
                 if new_password == confirm_password:
                     new_hashed_password = bcrypt.generate_password_hash(new_password).decode("utf-8")
                     cursor = db.connection.cursor()
@@ -858,6 +911,9 @@ def professor_change_password():
             hashed_password = cursor.fetchone()[0]
             cursor.close()
             if bcrypt.check_password_hash(hashed_password, old_password):
+                problem = password_problem(new_password)
+                if problem:
+                    return render_template("errorpage.html", error_message=problem)
                 if new_password == confirm_password:
                     new_hashed_password = bcrypt.generate_password_hash(new_password).decode("utf-8")
                     cursor = db.connection.cursor()
@@ -934,7 +990,7 @@ def professor_add_job():
                 db.connection.commit()
             else:
                 role_name = request.form.get('role_name')
-                cursor.execute("INSERT INTO other (job_id, role_name) VALUES (%s, %s);", (job_id, role_name))
+                cursor.execute("INSERT INTO others (job_id, role_name) VALUES (%s, %s);", (job_id, role_name))
                 db.connection.commit()
             
             cursor.close()
@@ -950,7 +1006,7 @@ def professor_job_page(job_id):
             if request.form.get('submit_button') == 'change_job_details':
                 return redirect(url_for('professor_jobs_change_details', job_id=job_id))
             elif request.form.get('submit_button') == 'delete_job':
-                return redirect(url_for('professor_delete_job', job_id=job_id))
+                return redirect(url_for('professor_delete_job', job_id=job_id), code=307)
             elif request.form.get('submit_button') == 'view_applications':
                 return redirect(url_for('professor_view_applications', job_id=job_id))
             elif request.form.get('submit_button') == 'approved_applications':
@@ -960,7 +1016,7 @@ def professor_job_page(job_id):
                 roll_number = request.form.get('roll_number')
                 return redirect(url_for('professor_assign_mentees', job_id=job_id, roll_number=roll_number))
             elif request.form.get('submit_button') == "stop_accepting_applications":
-                return redirect(url_for('professor_stop_accepting_applications', job_id=job_id))
+                return redirect(url_for('professor_stop_accepting_applications', job_id=job_id), code=307)
                         
         cursor = db.connection.cursor()
         query_get_students_under_job = "SELECT roll_number,first_name,middle_name,last_name,email_id FROM applied_student WHERE roll_number IN (SELECT roll_number FROM application_status WHERE job_id = %s and approval='approved');"
@@ -1063,7 +1119,7 @@ def professor_jobs_change_details(job_id):
                 cursor.execute("UPDATE subjects_under_pal SET subjects_to_teach = %s WHERE job_id = %s;", (subjects_to_teach, job_id))
             else:
                 role_name = request.form.get('role_name')
-                cursor.execute("UPDATE other SET role_name = %s WHERE job_id = %s;", (role_name, job_id))
+                cursor.execute("UPDATE others SET role_name = %s WHERE job_id = %s;", (role_name, job_id))
             cursor.execute("UPDATE job SET job_type = %s, job_description = %s, min_qualifications = %s, job_criteria = %s, prerequisites = %s, additional_info = %s, pay_per_hour = %s, no_of_positions = %s, start_date = %s, end_date = %s, tenure = %s, faculty_id = %s, application_deadline = %s WHERE job_id = %s;", (job_type, job_description, min_qualifications, job_criteria, prerequisites, additional_info, pay_per_hour, no_of_positions, start_date, end_date, tenure, faculty_id, application_deadline, job_id))
             db.connection.commit()
             cursor.close()
@@ -1080,7 +1136,7 @@ def professor_jobs_change_details(job_id):
     else:
         return redirect(url_for('errorpage'))
 
-@app.route('/professor/delete_job/<job_id>', methods=['GET', 'POST'])
+@app.route('/professor/delete_job/<job_id>', methods=['POST'])
 def professor_delete_job(job_id):
     if "faculty_id" in session:
         cursor = db.connection.cursor()
@@ -1092,8 +1148,12 @@ def professor_delete_job(job_id):
         elif job_type == "PAL":
             cursor.execute("DELETE FROM subjects_under_pal WHERE job_id = %s;", (job_id,))
         else:
-            cursor.execute("DELETE FROM other WHERE job_id = %s;", (job_id,))
+            cursor.execute("DELETE FROM others WHERE job_id = %s;", (job_id,))
 
+        # remove every row that references this job before the job itself (foreign keys)
+        cursor.execute("DELETE FROM mentor_mentee WHERE job_id = %s;", (job_id,))
+        cursor.execute("DELETE FROM employed_students WHERE job_id = %s;", (job_id,))
+        cursor.execute("DELETE FROM transaction_status WHERE job_id = %s;", (job_id,))
         cursor.execute("DELETE FROM application_status WHERE job_id = %s;", (job_id,))
         cursor.execute("DELETE FROM time_card WHERE job_id = %s;", (job_id,))
         cursor.execute("DELETE FROM job WHERE job_id = %s;", (job_id,))
@@ -1240,7 +1300,7 @@ def professor_timecard_for_review():
     else:
         return redirect(url_for('errorpage'))
 
-@app.route('/professor/stop_accepting_applications/<job_id>', methods=['GET', 'POST'])
+@app.route('/professor/stop_accepting_applications/<job_id>', methods=['POST'])
 def professor_stop_accepting_applications(job_id):
     if "faculty_id" in session:
         cursor = db.connection.cursor()
@@ -1588,9 +1648,11 @@ def create_user(type):
         errors.append("Enter a valid email address (max 50 characters).")
     elif ALLOWED_EMAIL_DOMAIN and not email.endswith("@" + ALLOWED_EMAIL_DOMAIN):
         errors.append(f"Email must be an @{ALLOWED_EMAIL_DOMAIN} address.")
+    if user_type == "student" and not (form["user_id"].isdigit() and len(form["user_id"]) == 8 and form["user_id"][0] != "0"):
+        errors.append("Student roll number must be 8 digits (e.g. 23110123).")
+    if user_type == "professor" and not (form["user_id"].isdigit() and len(form["user_id"]) <= 9):
+        errors.append("Employee ID must be a number (max 9 digits).")
     if user_type in ("student", "professor"):
-        if not form["user_id"].isdigit() or len(form["user_id"]) > 9:
-            errors.append("Roll number / employee ID must be a number (max 9 digits).")
         if not form["first_name"]:
             errors.append("First name is required.")
         if any(len(form[k]) > 45 for k in ("first_name", "middle_name", "last_name")):

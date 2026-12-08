@@ -33,6 +33,7 @@
     <div id="main-content" class="main-content">
         <h1 class="main-content-heading">Edit Bank Details</h1>
         <form action="/student/edit_bank_details" method="POST">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <label for="bank_name">Bank Name:</label>
             <input type="text" id="bank_name" name="bank_name" value="{{bank_data[0][2]}}" required><br><br>
             <label for="account_number">Account Number:</label>

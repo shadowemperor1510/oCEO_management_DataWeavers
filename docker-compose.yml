@@ -1,0 +1,66 @@
+# oCEO Management System - production stack.
+# Settings come from ./.env (copy .env.docker.example). Start:  docker compose --profile https up -d
+services:
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set in .env}
+      MYSQL_DATABASE: oceo_management
+      MYSQL_USER: ${MYSQL_USER:?set in .env}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set in .env}
+    volumes:
+      - db_data:/var/lib/mysql
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./deploy/02-restrict-app-user.sh:/docker-entrypoint-initdb.d/02-restrict-app-user.sh:ro
+    healthcheck:
+      # TCP ping only succeeds after first-run initialisation has finished
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    # no ports published: the database is reachable only from the app container
+
+  app:
+    build: ./main_project
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      FLASK_SECRET_KEY: ${FLASK_SECRET_KEY:?set in .env}
+      MYSQL_HOST: db
+      MYSQL_PORT: "3306"
+      MYSQL_DB: oceo_management
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      SERVER_NAME: ${SERVER_NAME:-}
+      FLASK_DEBUG: "0"
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-1}
+      BEHIND_PROXY: ${BEHIND_PROXY:-1}
+      ALLOWED_EMAIL_DOMAIN: ${ALLOWED_EMAIL_DOMAIN:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    ports:
+      # localhost only - for a reverse proxy already on this server. Public traffic goes through Caddy.
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+
+  caddy:
+    image: caddy:2.8
+    profiles: ["https"]   # skip with plain `docker compose up -d` if your server already has a proxy
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      DOMAIN: ${DOMAIN:?set in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  db_data:
+  caddy_data:
+  caddy_config:

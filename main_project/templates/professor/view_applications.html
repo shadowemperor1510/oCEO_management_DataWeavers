@@ -106,6 +106,7 @@
                 {% endfor %}
                 <td>
                     <form action="/professor/view_applications/{{job_id}}" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <input type="hidden" name="application_id" value="{{ job[0]}}">
                         <input type="hidden" name="job_id" value="{{ job_id }}">
                         <button type="submit" name="submit_button" value="approve">approve</button>

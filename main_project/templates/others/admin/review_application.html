@@ -97,6 +97,7 @@
                 {% endfor %}
                 <td>
                     <form action="/{{type}}/review_application" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <input type="hidden" name="application_id" value="{{ job[0] }}">
                         <button type="submit" name="submit_button" value="Approve">Approve</button>
                         <button type="submit" name="submit_button" value="Reject">Reject</button>

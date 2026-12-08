@@ -62,6 +62,7 @@
                                 {% endfor %}
                                 <td>
                                     <form action="/professor/jobs_created" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                         <input type="hidden" name="job_id" value="{{ job[0] }}">
                                         <button id="job_page_button" class="update-profile" type="submit" name="submit_button" value="job_page">Job Page</button>
                                     </form>
@@ -78,6 +79,7 @@
                                 {% endfor %}
                                 <td>
                                     <form action="/professor/jobs_created" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                         <input type="hidden" name="job_id" value="{{ job[0] }}">
                                         <button id="job_page_button" class="update-profile" type="submit" name="submit_button" value="job_page">Job Page</button>
                                     </form>

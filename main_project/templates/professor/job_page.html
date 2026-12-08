@@ -141,6 +141,7 @@
     <div id="main-content" style="margin-left: 200px;">
     
     <form action="/professor/job_page/{{job_id}}" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="job_id" value="{{ job_id }}">
         <button type="submit" name="submit_button" value="change_job_details">Change job details</button>
         <button type="submit" name="submit_button" value="delete_job">Delete Job</button>
@@ -186,6 +187,7 @@
                 <td>
                     {% if job_type=='PAL'%}
                     <form action="/professor/job_page/{{job_id}}" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <input type="hidden" name="roll_number" value="{{ student[0] }}">
                         <button type="submit" name='submit_button' value="assign_mentees">Assign Mentees</button>
                     </form>

@@ -35,6 +35,7 @@
 
     <h1>Job Application</h1>
     <form action="/student/apply_job/{{job_id}}" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         
         <label for="job_id">Job:</label><br>
         <input type="text" id="job_id" name="job_id" value="{{job_id}}:{{job_role}}"  readonly><br>

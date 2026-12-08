@@ -35,6 +35,7 @@
     </div>
     <div id="main-content" class="main-content">
         <form action="{{url_for('professor_personal_info_change')}}" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <h1 class="main-content-heading">Update Personal Information</h1>
             <div class="user-info">
                 <p>Faculty ID: {{professor_data[0][0]}}

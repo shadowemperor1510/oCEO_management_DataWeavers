@@ -34,6 +34,7 @@
     <div id="main-content-above" class="main-content-above">
         <!-- <p type="hidden">For space above the main form</p> -->
         <form action="/student/timecard/{{job_id}}" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="job_id" value="{{ job_id }}">
             <button type="submit" class="update-profile" name="submit_button" value="submit_timecard">Submit New Time Card</button>
         </form>

@@ -31,6 +31,7 @@
     </div>
     <h1>Time Card for oCEO Job</h1>
     <form action="/student/submit_timecard/{{job_id}}" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label for="job_id">Job:</label><br>
         <input type="text" id="job_id" name="job_id" value="{{job_id}}" readonly><br>
 

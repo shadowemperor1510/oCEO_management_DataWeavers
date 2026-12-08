@@ -51,12 +51,15 @@
             
         </div>
         <form action="{{url_for('student_personal_info')}}" method="POST">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="submit" name="submit_button" value="Update Profile" class="update-profile">
         </form>
         <form action="{{url_for('student_personal_info')}}" method="POST">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="submit" name="submit_button" value="Change Password" class="update-profile">
         </form>
         <form action="{{url_for('student_bank_details')}}" method="POST">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="submit" name="submit_button" value="Bank Details" class="update-profile">
         </form>
     </div>

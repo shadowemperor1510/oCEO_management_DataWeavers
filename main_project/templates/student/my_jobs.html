@@ -56,6 +56,7 @@
                                 {% endfor %}
                                 <td>
                                     <form action="/student/my_jobs" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                         <input type="hidden" name="job_id" value="{{ job[1] }}">
                                         <button type="submit" class="update-profile" name="submit_button" value="view">View Time Card</button>
                                         {% if job[2] == "PAL" %}
@@ -73,6 +74,7 @@
                                 {% endfor %}
                                 <td>
                                     <form action="/student/my_jobs" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                         <input type="hidden" name="job_id" value="{{ job[1] }}">
                                         <button type="submit" class="update-profile" name="submit_button" value="view">View Time Card</button>
                                         {% if job[2] == "PAL" %}
