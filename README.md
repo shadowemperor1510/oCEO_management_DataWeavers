@@ -21,6 +21,13 @@ Our backend is based on flask in python. It uses flask inbuilt methods to redire
 (Dean, SA JS, oCEO Coordinator) accounts from the Admin Portal using **Create User**, and hands the
 one-time temporary password to the user privately. Admin accounts are added directly in the database.
 
+**Managing accounts.** Admin Portal > **Manage Users**: search by email, name or ID, then
+**Reset password** (new one-time temporary password; the user's open sessions are signed out),
+**Disable** (blocks login and signs them out immediately; data is kept) or **Enable** (restores their previous password).
+
+**Login protection.** After 5 failed attempts an email is locked for 15 minutes (20 failures locks the IP address).
+An admin password reset clears the lock early. Lockout counters reset when the app restarts.
+
 **Staff passwords.** The sample data ships with placeholder staff passwords. Before going live, set a
 new password for every account in the `other` table: run `python main_project/admin_password.py` and
 use the hash it prints in `UPDATE other SET password='<hash>' WHERE email='<email>';`.

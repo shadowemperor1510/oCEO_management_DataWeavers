@@ -3,9 +3,12 @@ from flask_mysqldb import MySQL
 from flask_bcrypt import Bcrypt
 import random
 import datetime
+import hashlib
 import os
 import re
 import secrets
+import threading
+import time
 from dotenv import load_dotenv
 from flask_wtf.csrf import CSRFProtect, CSRFError
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -107,6 +110,7 @@ STAFF_LOGIN_CHOICES = {
 # Staff pages that only some staff roles may open (all other /<type>/ pages: any staff role, own type only)
 STAFF_PAGE_ROLES = {
     "create_user": {"admin"},
+    "manage_users": {"admin"},
     "timecard_for_payment": {"sa_js"},
     "pending_payments": {"sa_js"},
     "timecard_for_oceo_coordinator": {"oceo_coordinator"},
@@ -155,6 +159,15 @@ def _is_approved_for_job(roll_number, job_id):
     ) is not None
 
 
+def _session_still_valid(role):
+    id_key = {"student": "roll_number", "professor": "faculty_id"}.get(role, "email")
+    if id_key not in session or "pwfp" not in session:
+        return False
+    stored = _stored_hash(_account_kind(role), "id", session[id_key])
+    return bool(stored) and not stored.startswith(DISABLED_PREFIX) and \
+        secrets.compare_digest(_password_fingerprint(stored), session["pwfp"])
+
+
 @app.before_request
 def enforce_access():
     endpoint = request.endpoint
@@ -166,6 +179,11 @@ def enforce_access():
     role = session.get("role")
     rule = request.url_rule.rule if request.url_rule else ""
     args = request.view_args or {}
+
+    # A disabled account, or a password changed/reset since login, ends the session immediately.
+    if role is not None and not _session_still_valid(role):
+        session.clear()
+        return _deny()
 
     if rule.startswith("/student"):
         if role != "student" or "roll_number" not in session:
@@ -262,75 +280,134 @@ def index():
 
 # ------------------------------------------------------------------------------------------------------
 # check the credentials of the user 
+# Where each kind of account lives: role -> (table, id column, email column)
+ACCOUNT_TABLES = {
+    "student": ("applied_student", "roll_number", "email_id"),
+    "professor": ("faculty", "faculty_id", "email_id"),
+    "staff": ("other", "email", "email"),
+}
+DISABLED_PREFIX = "!disabled!"   # put in front of the stored hash to disable an account (reversible)
+_DUMMY_HASH = bcrypt.generate_password_hash(secrets.token_hex(16)).decode("utf-8")
+
+
+def _account_kind(role):
+    return "staff" if role in STAFF_ROLES else role
+
+
+def _password_fingerprint(stored_hash):
+    """Short digest of the stored hash, kept in the session so a password change/disable ends old sessions."""
+    return hashlib.sha256(stored_hash.encode("utf-8")).hexdigest()[:16]
+
+
+def _stored_hash(kind, column, value):
+    table, id_col, email_col = ACCOUNT_TABLES[kind]
+    col = id_col if column == "id" else email_col
+    row = _query_one(f"SELECT password FROM {table} WHERE {col} = %s;", (value,))
+    return row[0] if row else None
+
+
 def authenticate(email, password, userType):
-    cursor = db.connection.cursor()
-    if userType == "student":
-        sql = "SELECT COUNT(*) FROM applied_student WHERE email_id=%s"
-        cursor.execute(sql, (email,))
-        result = cursor.fetchone()
-        if result[0] > 0:
-            sql = "SELECT password FROM applied_student WHERE email_id=%s"
-        else:
-            return False
-    elif userType == "professor":
-        sql = "SELECT COUNT(*) FROM faculty WHERE email_id=%s"
-        cursor.execute(sql, (email,))
-        result = cursor.fetchone()
-        if result[0] > 0:
-            sql = "SELECT password FROM faculty WHERE email_id=%s"
-        else:
-            return False
-        # sql = f"SELECT password FROM faculty WHERE email_id='{email}'"
-    elif userType == "others":
-        sql = "SELECT COUNT(*) FROM other WHERE email=%s"
-        cursor.execute(sql, (email,))
-        result = cursor.fetchone()
-        if result[0] > 0:
-            sql = "SELECT password FROM other WHERE email=%s"
-        else:
-            return False
-        sql = "SELECT password FROM other WHERE email = %s"
-    cursor.execute(sql, (email,))
-    result = cursor.fetchone()
-    cursor.close()
-    if bcrypt.check_password_hash(result[0], password):
-        return True
-    else:
+    """True only for a correct password on an enabled account. Same work whether or not the email exists."""
+    kind = "staff" if userType == "others" else userType
+    stored = _stored_hash(kind, "email", email)
+    if not stored or stored.startswith(DISABLED_PREFIX):
+        bcrypt.check_password_hash(_DUMMY_HASH, password or "")   # equal timing: don't reveal which emails exist
         return False
+    try:
+        return bcrypt.check_password_hash(stored, password or "")
+    except ValueError:   # malformed hash in the database
+        return False
+
+
+def _start_session(role, id_key, id_value, kind, id_column_value):
+    session.clear()
+    session.permanent = True
+    session["role"] = role
+    session[id_key] = id_value
+    session["pwfp"] = _password_fingerprint(_stored_hash(kind, "id", id_column_value) or "")
+
+
+# ---------------- login rate limiting (in memory, per app process) ----------------
+LOGIN_WINDOW_SECONDS = 15 * 60
+MAX_FAILURES_PER_ACCOUNT = 5     # then that email is locked for the rest of the window
+MAX_FAILURES_PER_IP = 20         # then that address is locked for the rest of the window
+_login_failures = {}
+_login_lock = threading.Lock()
+
+
+def _client_ip():
+    return request.remote_addr or "unknown"
+
+
+def _recent(key, now):
+    stamps = [t for t in _login_failures.get(key, []) if now - t < LOGIN_WINDOW_SECONDS]
+    if stamps:
+        _login_failures[key] = stamps
+    else:
+        _login_failures.pop(key, None)
+    return stamps
+
+
+def login_blocked(email):
+    now = time.time()
+    with _login_lock:
+        return (len(_recent("acct:" + (email or "").strip().lower(), now)) >= MAX_FAILURES_PER_ACCOUNT
+                or len(_recent("ip:" + _client_ip(), now)) >= MAX_FAILURES_PER_IP)
+
+
+def record_login_failure(email):
+    now = time.time()
+    with _login_lock:
+        if len(_login_failures) > 50000:          # keep memory bounded
+            for key in list(_login_failures):
+                _recent(key, now)
+        for key in ("acct:" + (email or "").strip().lower(), "ip:" + _client_ip()):
+            _login_failures.setdefault(key, []).append(now)
+    app.logger.warning("Failed login for %s from %s", email, _client_ip())
+
+
+def clear_login_failures(email):
+    with _login_lock:
+        _login_failures.pop("acct:" + (email or "").strip().lower(), None)
+
+
+LOCKED_MESSAGE = "Too many failed login attempts. Please wait 15 minutes and try again."
+BAD_LOGIN_MESSAGE = "Invalid email or password."
 
 @app.route('/login/student', methods=['GET', 'POST'])
 def login_student():
     if request.method == 'POST':
-        email = request.form["username"]
+        email = request.form["username"].strip()
         password = request.form["password"]
-
-        # fetch roll number from database
+        if login_blocked(email):
+            return render_template("errorpage.html", error_message=LOCKED_MESSAGE), 429
 
         if authenticate(email, password, "student"):
+            clear_login_failures(email)
             cursor = db.connection.cursor()
             sql = "SELECT roll_number FROM applied_student WHERE email_id=%s"
             cursor.execute(sql, (email,))
             roll_number = cursor.fetchone()[0]
             cursor.close()
             # ACTIVATES THE SESSION (logged in). Clear first so no stale role survives.
-            session.clear()
-            session.permanent = True
-            session["role"] = "student"
-            session["roll_number"] = roll_number
-            # Render a template with JavaScript to show a popup
+            _start_session("student", "roll_number", roll_number, "student", roll_number)
             return redirect(url_for('after_login_student'))
         else:
-            return render_template("errorpage.html", error_message="Bad Credentials! Change password or email, and try again.")
+            record_login_failure(email)
+            return render_template("errorpage.html", error_message=BAD_LOGIN_MESSAGE)
 
     return render_template('student.html')
 
 @app.route('/login/professor', methods=['GET', 'POST'])
 def login_professor():
     if request.method == 'POST':
-        email = request.form["username"]
+        email = request.form["username"].strip()
         password = request.form["password"]
+        if login_blocked(email):
+            return render_template("errorpage.html", error_message=LOCKED_MESSAGE), 429
 
         if authenticate(email, password, "professor"):
+            clear_login_failures(email)
             # ACTIVATES THE SESSION (logged in)
             # fetch faculty id from database
             cursor = db.connection.cursor()
@@ -338,14 +415,11 @@ def login_professor():
             cursor.execute(sql, (email,))
             faculty_id = cursor.fetchone()[0]
             cursor.close()
-            session.clear()
-            session.permanent = True
-            session["role"] = "professor"
-            session["faculty_id"] = faculty_id
+            _start_session("professor", "faculty_id", faculty_id, "professor", faculty_id)
             return redirect(url_for('after_login_professor'))
-            # return redirect(url_for("after_login_professor"))
         else:
-            return redirect(url_for("errorpage", error_message="Bad Credentials! Change password or email, and try again."))
+            record_login_failure(email)
+            return render_template("errorpage.html", error_message=BAD_LOGIN_MESSAGE)
     return render_template('professor.html')
 
 
@@ -804,6 +878,7 @@ def change_password():
                     new_hashed_password = bcrypt.generate_password_hash(new_password).decode("utf-8")
                     cursor = db.connection.cursor()
                     cursor.execute("UPDATE applied_student SET password = %s WHERE roll_number = %s;", (new_hashed_password, roll_number))
+                    session["pwfp"] = _password_fingerprint(new_hashed_password)
                     db.connection.commit()
                     cursor.close()
                     return redirect(url_for('student_personal_info'))
@@ -918,6 +993,7 @@ def professor_change_password():
                     new_hashed_password = bcrypt.generate_password_hash(new_password).decode("utf-8")
                     cursor = db.connection.cursor()
                     cursor.execute("UPDATE faculty SET password = %s WHERE faculty_id = %s;", (new_hashed_password, faculty_id))
+                    session["pwfp"] = _password_fingerprint(new_hashed_password)
                     db.connection.commit()
                     cursor.close()
                     return redirect(url_for('professor_personal_info'))
@@ -1321,9 +1397,11 @@ def professor_logout():
 @app.route('/login/others',  methods=['GET', 'POST'])
 def others_login(): 
     if request.method == 'POST':
-        email = request.form["username"] 
+        email = request.form["username"].strip()
         password = request.form["password"]
-        userType = request.form["userType"]
+        userType = request.form.get("userType")
+        if login_blocked(email):
+            return render_template("errorpage.html", error_message=LOCKED_MESSAGE), 429
         # #fetch roll number from database
         # cursor = db.connection.cursor()
         # sql = f"SELECT user_type FROM other WHERE email='{email}'"
@@ -1332,6 +1410,7 @@ def others_login():
         # cursor.close()
 
         if authenticate(email, password, "others"):
+            clear_login_failures(email)
             role = STAFF_LOGIN_CHOICES.get(userType)
             cursor = db.connection.cursor()
             cursor.execute("SELECT user_type FROM other WHERE email = %s;", (email,))
@@ -1340,13 +1419,11 @@ def others_login():
             # The role picked on the login form must match the role stored for this account.
             if role is None or row is None or row[0] != role:
                 return redirect(url_for("errorpage"))
-            session.clear()
-            session.permanent = True
-            session["role"] = role
-            session["email"] = email
+            _start_session(role, "email", email, "staff", email)
             return redirect(url_for("after_login_other", type=role))
         else:
-            return redirect(url_for("errorpage", message="Invalid Credentials for <type> login"))
+            record_login_failure(email)
+            return render_template("errorpage.html", error_message=BAD_LOGIN_MESSAGE)
     return render_template('others.html')
 
 @app.route('/<type>/after_login_other', methods=['GET', 'POST'])
@@ -1369,6 +1446,8 @@ def after_login_other(type):
                     return redirect(url_for("timecard_for_oceo_coordinator", type=type))
                 case "create_user":
                     return redirect(url_for("create_user", type=type))
+                case "manage_users":
+                    return redirect(url_for("manage_users", type=type))
                 case _:
                     return render_template('others/admin/admin.html', type = type)
         return render_template( 'others/admin/admin.html', type = type ) 
@@ -1690,6 +1769,93 @@ def create_user(type):
     app.logger.info("Account created: role=%s email=%s by=%s", user_type, email, session.get("email"))
     return render_template('others/admin/create_user.html', type=type,
                            created={"email": email, "user_type": user_type, "temp_password": temp_password})
+
+# ---------------------------------------------MANAGE USERS (admin only)-----------------------------------------
+# Search accounts, reset a password (new one-time temporary password), disable or re-enable.
+# Admin accounts are never shown or changed here; they are managed directly in the database.
+
+def _like_pattern(text):
+    # escape LIKE wildcards so a search for "a_b" or "50%" is literal
+    return "%" + text.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_") + "%"
+
+
+def _search_accounts(q):
+    results = []
+    like = _like_pattern(q)
+    exact_id = q if q.isdigit() else None
+    cursor = db.connection.cursor()
+    cursor.execute("SELECT roll_number, first_name, last_name, email_id, password FROM applied_student "
+                   "WHERE email_id LIKE %s OR first_name LIKE %s OR last_name LIKE %s OR roll_number = %s "
+                   "ORDER BY roll_number LIMIT 25;", (like, like, like, exact_id))
+    results += [dict(kind="student", id=r[0], name=" ".join(x for x in r[1:3] if x), email=r[3], role="student",
+                     disabled=(r[4] or "").startswith(DISABLED_PREFIX)) for r in cursor.fetchall()]
+    cursor.execute("SELECT faculty_id, first_name, last_name, email_id, password FROM faculty "
+                   "WHERE email_id LIKE %s OR first_name LIKE %s OR last_name LIKE %s OR faculty_id = %s "
+                   "ORDER BY faculty_id LIMIT 25;", (like, like, like, exact_id))
+    results += [dict(kind="professor", id=r[0], name=" ".join(x for x in r[1:3] if x), email=r[3], role="professor",
+                     disabled=(r[4] or "").startswith(DISABLED_PREFIX)) for r in cursor.fetchall()]
+    cursor.execute("SELECT email, user_type, password FROM other WHERE email LIKE %s AND user_type <> 'admin' "
+                   "ORDER BY email LIMIT 25;", (like,))
+    results += [dict(kind="staff", id=r[0], name="", email=r[0], role=r[1],
+                     disabled=(r[2] or "").startswith(DISABLED_PREFIX)) for r in cursor.fetchall()]
+    cursor.close()
+    return results
+
+
+@app.route('/<type>/manage_users', methods=['GET', 'POST'])
+def manage_users(type):
+    # Access is limited to the admin by enforce_access (STAFF_PAGE_ROLES).
+    q = (request.values.get("q") or "").strip()[:100]
+    message = error = temp_password = None
+
+    if request.method == 'POST':
+        kind = request.form.get("kind")
+        account_id = (request.form.get("account_id") or "").strip()
+        action = request.form.get("action")
+        if kind not in ACCOUNT_TABLES or action not in ("reset", "disable", "enable") or not account_id:
+            error = "Invalid request."
+        else:
+            table, id_col, email_col = ACCOUNT_TABLES[kind]
+            extra = " AND user_type <> 'admin'" if kind == "staff" else ""
+            row = _query_one(f"SELECT {email_col}, password FROM {table} WHERE {id_col} = %s{extra};", (account_id,))
+            if row is None:
+                error = "Account not found (admin accounts cannot be changed here)."
+            else:
+                email, stored = row[0], row[1] or ""
+                is_disabled = stored.startswith(DISABLED_PREFIX)
+                new_hash = None
+                if action == "reset":
+                    if is_disabled:
+                        error = "Enable the account before resetting its password."
+                    else:
+                        temp_password = secrets.token_urlsafe(12)
+                        new_hash = bcrypt.generate_password_hash(temp_password).decode("utf-8")
+                        message = f"Password reset for {email}. Any open sessions were signed out."
+                elif action == "disable":
+                    if is_disabled:
+                        error = f"{email} is already disabled."
+                    else:
+                        new_hash = DISABLED_PREFIX + stored
+                        message = f"{email} disabled and signed out. Their data is kept; you can re-enable them."
+                else:  # enable
+                    if not is_disabled:
+                        error = f"{email} is already active."
+                    else:
+                        new_hash = stored[len(DISABLED_PREFIX):]
+                        message = f"{email} re-enabled with their previous password."
+                if new_hash is not None:
+                    cursor = db.connection.cursor()
+                    cursor.execute(f"UPDATE {table} SET password = %s WHERE {id_col} = %s{extra};", (new_hash, account_id))
+                    db.connection.commit()
+                    cursor.close()
+                    clear_login_failures(email)
+                    app.logger.info("Admin %s: %s account %s (%s)", session.get("email"), action, email, kind)
+                    if not q:
+                        q = email
+
+    results = _search_accounts(q) if q else []
+    return render_template('others/admin/manage_users.html', type=type, q=q, results=results,
+                           message=message, error=error, temp_password=temp_password)
 
  #---------------------------------------------Accounts---------------------------------------------------------  
 

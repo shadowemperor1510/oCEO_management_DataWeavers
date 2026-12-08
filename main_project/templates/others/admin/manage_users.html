@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Manage Users</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
+    <link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@300;400;600&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Open Sans', sans-serif; background: #f4f6f8; margin: 0; padding: 24px 16px; color: #222; }
+        main { max-width: 960px; margin: 0 auto; background: #fff; border-radius: 8px; padding: 24px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+        h1 { margin-top: 0; }
+        .search { display: flex; gap: 8px; margin-bottom: 16px; }
+        .search input { flex: 1; padding: 8px 10px; font-size: 1em; border: 1px solid #bbb; border-radius: 4px; }
+        button { padding: 7px 12px; border: 0; border-radius: 4px; cursor: pointer; font-size: .9em; background: #1f5fa8; color: #fff; }
+        button.danger { background: #b3261e; }
+        button.ok { background: #2e7d32; }
+        .notice { padding: 12px 16px; border-radius: 6px; margin-bottom: 16px; }
+        .notice.error { background: #fdecea; color: #8a1c13; }
+        .notice.success { background: #e8f5e9; color: #1b5e20; }
+        .temp-password { font-family: monospace; font-size: 1.2em; background: #fff; padding: 4px 8px; border-radius: 4px; user-select: all; }
+        .table-wrap { overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e3e3e3; vertical-align: middle; }
+        .status-disabled { color: #b3261e; font-weight: 600; }
+        .status-active { color: #2e7d32; }
+        .actions form { display: inline; }
+        .hint { color: #666; font-size: .9em; }
+    </style>
+</head>
+<body>
+<main>
+    <h1>Manage Users</h1>
+    <p class="hint">Search students, professors and staff by email, name or ID. Admin accounts are managed only in the database.</p>
+
+    {% if message %}
+    <div class="notice success">
+        <p>{{ message }}</p>
+        {% if temp_password %}
+        <p>New temporary password (shown only once):<br><span class="temp-password">{{ temp_password }}</span></p>
+        <p>Give it to the user privately and ask them to change it after logging in.</p>
+        {% endif %}
+    </div>
+    {% endif %}
+    {% if error %}<div class="notice error">{{ error }}</div>{% endif %}
+
+    <form class="search" method="GET">
+        <input type="search" name="q" value="{{ q }}" placeholder="Email, name, roll number or employee ID" maxlength="100" autofocus>
+        <button type="submit">Search</button>
+    </form>
+
+    {% if q %}
+      {% if results %}
+      <div class="table-wrap">
+      <table>
+          <thead><tr><th>Role</th><th>ID</th><th>Name</th><th>Email</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody>
+          {% for u in results %}
+          <tr>
+              <td>{{ u.role.replace('_', ' ') }}</td>
+              <td>{{ u.id if u.kind != 'staff' else '' }}</td>
+              <td>{{ u.name }}</td>
+              <td>{{ u.email }}</td>
+              <td>{% if u.disabled %}<span class="status-disabled">Disabled</span>{% else %}<span class="status-active">Active</span>{% endif %}</td>
+              <td class="actions">
+                  {% if u.disabled %}
+                  <form method="POST" data-email="{{ u.email }}" onsubmit="return confirm('Re-enable ' + this.dataset.email + '?');">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                      <input type="hidden" name="q" value="{{ q }}"><input type="hidden" name="kind" value="{{ u.kind }}">
+                      <input type="hidden" name="account_id" value="{{ u.id }}"><input type="hidden" name="action" value="enable">
+                      <button class="ok" type="submit">Enable</button>
+                  </form>
+                  {% else %}
+                  <form method="POST" data-email="{{ u.email }}" onsubmit="return confirm('Reset the password for ' + this.dataset.email + '? They will be signed out.');">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                      <input type="hidden" name="q" value="{{ q }}"><input type="hidden" name="kind" value="{{ u.kind }}">
+                      <input type="hidden" name="account_id" value="{{ u.id }}"><input type="hidden" name="action" value="reset">
+                      <button type="submit">Reset password</button>
+                  </form>
+                  <form method="POST" data-email="{{ u.email }}" onsubmit="return confirm('Disable ' + this.dataset.email + '? They will be signed out and unable to log in.');">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                      <input type="hidden" name="q" value="{{ q }}"><input type="hidden" name="kind" value="{{ u.kind }}">
+                      <input type="hidden" name="account_id" value="{{ u.id }}"><input type="hidden" name="action" value="disable">
+                      <button class="danger" type="submit">Disable</button>
+                  </form>
+                  {% endif %}
+              </td>
+          </tr>
+          {% endfor %}
+          </tbody>
+      </table>
+      </div>
+      {% else %}
+      <p>No matching accounts.</p>
+      {% endif %}
+    {% endif %}
+
+    <p><a href="{{ url_for('after_login_other', type=type) }}">&larr; Back to Admin Portal</a></p>
+</main>
+</body>
+</html>
