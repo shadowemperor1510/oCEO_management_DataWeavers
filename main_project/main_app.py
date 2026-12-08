@@ -4,6 +4,8 @@ from flask_bcrypt import Bcrypt
 import random
 import datetime
 import os
+import re
+import secrets
 from dotenv import load_dotenv
 
 # Load settings from a .env file next to this script (never commit .env).
@@ -54,6 +56,7 @@ STAFF_LOGIN_CHOICES = {
 
 # Staff pages that only some staff roles may open (all other /<type>/ pages: any staff role, own type only)
 STAFF_PAGE_ROLES = {
+    "create_user": {"admin"},
     "timecard_for_payment": {"sa_js"},
     "pending_payments": {"sa_js"},
     "timecard_for_oceo_coordinator": {"oceo_coordinator"},
@@ -68,7 +71,7 @@ APPROVAL_STAGE_CONDITIONS = {
 }
 
 PUBLIC_ENDPOINTS = {
-    "static", "index", "register", "login_student", "login_professor", "others_login",
+    "static", "index", "login_student", "login_professor", "others_login",
     "errorpage", "google", "google_auth", "logout", "professor_logout", "admin_logout",
 }
 
@@ -176,7 +179,8 @@ if GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET:
 @app.route('/google/<user_type>')
 def google(user_type):
    if not (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET):
-       return render_template("errorpage.html", error_message="Google sign-in is not configured.")
+       # Google sign-in disabled: go straight to the normal password login page.
+       return google_auth(user_type)
    redirect_uri = url_for('google_auth',user_type=user_type, _external=True)
    return oauth.google.authorize_redirect(redirect_uri)
 
@@ -189,8 +193,8 @@ def google_auth(user_type):
        redirect_uri = url_for('login_professor')
    elif user_type=="others":
        redirect_uri = url_for('others_login')
-   elif user_type=="new_user":
-       redirect_uri = url_for('register')
+   else:
+       redirect_uri = url_for('index')
    return redirect(redirect_uri)
 
 # ------------------------------------------------------------------------------------------------------
@@ -203,59 +207,8 @@ def google_auth(user_type):
 def index():
     return render_template("index.html")
 
-# NEW USER REGISTRATION
-@app.route("/login/new_user", methods=["GET", "POST"])
-def register():
-    if request.method == "POST":
-        first_name = request.form["first_name"]
-        middle_name = request.form["middle_name"]
-        last_name = request.form["last_name"]
-        new_roll_number = request.form["roll_number"]
-        email = request.form["email"]
-        userType = request.form.get('userType') 
-        password = request.form["password"]
-        
-        cursor = db.connection.cursor()
-        
-        if userType == "student":
-            sql = "SELECT count(*) FROM applied_student WHERE email_id=%s"
-            cursor.execute(sql, (email,))
-            isPresent = cursor.fetchone()[0]
-
-            # user already exists
-            if isPresent==1:
-                error_message = ("User already exists. Please choose a different username.")
-                return render_template("newuser.html", error_message=error_message)
-            
-            # new user registration
-            else:
-                hashed_password = bcrypt.generate_password_hash(password).decode("utf-8")
-                sql = "INSERT INTO applied_student (roll_number, first_name, middle_name, last_name, email_id, password) VALUES (%s,%s,%s,%s,%s,%s);"
-                cursor.execute(sql, (new_roll_number, first_name, middle_name, last_name, email, hashed_password))
-                db.connection.commit()
-                cursor.close()
-                return redirect(url_for("index"))
-
-        elif userType == "professor":
-            sql = "SELECT count(*) FROM faculty WHERE email_id=%s"
-            cursor.execute(sql, (email,))
-            isPresent = cursor.fetchone()[0]
-
-            if isPresent==1:
-                error_message = ("User already exists. Please choose a different username.")
-                return render_template("newuser.html", error_message=error_message)
-            else:
-                hashed_password = bcrypt.generate_password_hash(password).decode("utf-8")
-                sql = "INSERT INTO faculty (faculty_id, first_name, middle_name, last_name, email_id, password, dept_name) VALUES (%s,%s,%s,%s,%s,%s, 'Not Added');"
-                cursor.execute(sql, (new_roll_number, first_name, middle_name, last_name, email, hashed_password))
-                db.connection.commit()
-                cursor.close()
-                return redirect(url_for("index"))
-        # TODO non-student new user
-        else:
-            return redirect(url_for("errorpage"))
-    
-    return render_template("newuser.html")
+# Public self-registration is disabled: accounts are created only by the admin
+# from the admin portal (see create_user below).
 
 # ------------------------------------------------------------------------------------------------------
 # check the credentials of the user 
@@ -1354,6 +1307,8 @@ def after_login_other(type):
                     return redirect(url_for('pending_payments', type = type))
                 case "time_card_approve":
                     return redirect(url_for("timecard_for_oceo_coordinator", type=type))
+                case "create_user":
+                    return redirect(url_for("create_user", type=type))
                 case _:
                     return render_template('others/admin/admin.html', type = type)
         return render_template( 'others/admin/admin.html', type = type ) 
@@ -1597,6 +1552,82 @@ def timecard_for_oceo_coordinator(type):
         )
     else:
         return redirect(url_for("errorpage"))
+
+# ---------------------------------------------ACCOUNT CREATION (admin only)------------------------------------
+
+# Roles the admin may create from the portal. New admin accounts can only be added directly in the database.
+CREATABLE_ROLES = {"student", "professor", "dean", "sa_js", "oceo_coordinator"}
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+ALLOWED_EMAIL_DOMAIN = os.environ.get("ALLOWED_EMAIL_DOMAIN", "").strip().lower()
+
+
+def _email_in_use(cursor, email):
+    for sql in ("SELECT 1 FROM applied_student WHERE email_id = %s;",
+                "SELECT 1 FROM faculty WHERE email_id = %s;",
+                "SELECT 1 FROM other WHERE email = %s;"):
+        cursor.execute(sql, (email,))
+        if cursor.fetchone() is not None:
+            return True
+    return False
+
+
+@app.route('/<type>/create_user', methods=['GET', 'POST'])
+def create_user(type):
+    # Access is limited to the admin by enforce_access (STAFF_PAGE_ROLES).
+    if request.method == 'GET':
+        return render_template('others/admin/create_user.html', type=type)
+
+    form = {k: (request.form.get(k) or "").strip() for k in
+            ("user_type", "user_id", "first_name", "middle_name", "last_name", "email")}
+    user_type, email = form["user_type"], form["email"].lower()
+    errors = []
+
+    if user_type not in CREATABLE_ROLES:
+        errors.append("Choose a valid user type.")
+    if not EMAIL_RE.match(email) or len(email) > 50:
+        errors.append("Enter a valid email address (max 50 characters).")
+    elif ALLOWED_EMAIL_DOMAIN and not email.endswith("@" + ALLOWED_EMAIL_DOMAIN):
+        errors.append(f"Email must be an @{ALLOWED_EMAIL_DOMAIN} address.")
+    if user_type in ("student", "professor"):
+        if not form["user_id"].isdigit() or len(form["user_id"]) > 9:
+            errors.append("Roll number / employee ID must be a number (max 9 digits).")
+        if not form["first_name"]:
+            errors.append("First name is required.")
+        if any(len(form[k]) > 45 for k in ("first_name", "middle_name", "last_name")):
+            errors.append("Names must be 45 characters or fewer.")
+
+    cursor = db.connection.cursor()
+    if not errors and _email_in_use(cursor, email):
+        errors.append("An account with this email already exists.")
+    if not errors and user_type == "student":
+        cursor.execute("SELECT 1 FROM applied_student WHERE roll_number = %s;", (form["user_id"],))
+        if cursor.fetchone() is not None:
+            errors.append("A student with this roll number already exists.")
+    if not errors and user_type == "professor":
+        cursor.execute("SELECT 1 FROM faculty WHERE faculty_id = %s;", (form["user_id"],))
+        if cursor.fetchone() is not None:
+            errors.append("A professor with this employee ID already exists.")
+    if errors:
+        cursor.close()
+        return render_template('others/admin/create_user.html', type=type, errors=errors, form=form)
+
+    # One-time temporary password, shown once to the admin to hand over securely.
+    temp_password = secrets.token_urlsafe(12)
+    hashed = bcrypt.generate_password_hash(temp_password).decode("utf-8")
+    names = (form["first_name"], form["middle_name"] or None, form["last_name"] or None)
+    if user_type == "student":
+        cursor.execute("INSERT INTO applied_student (roll_number, first_name, middle_name, last_name, email_id, password) "
+                       "VALUES (%s, %s, %s, %s, %s, %s);", (form["user_id"], *names, email, hashed))
+    elif user_type == "professor":
+        cursor.execute("INSERT INTO faculty (faculty_id, first_name, middle_name, last_name, email_id, password, dept_name) "
+                       "VALUES (%s, %s, %s, %s, %s, %s, 'Not Added');", (form["user_id"], *names, email, hashed))
+    else:
+        cursor.execute("INSERT INTO other (email, user_type, password) VALUES (%s, %s, %s);", (email, user_type, hashed))
+    db.connection.commit()
+    cursor.close()
+    app.logger.info("Account created: role=%s email=%s by=%s", user_type, email, session.get("email"))
+    return render_template('others/admin/create_user.html', type=type,
+                           created={"email": email, "user_type": user_type, "temp_password": temp_password})
 
  #---------------------------------------------Accounts---------------------------------------------------------  
 

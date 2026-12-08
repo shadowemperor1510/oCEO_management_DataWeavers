@@ -9,17 +9,18 @@ Our frontend, developed using Flask, Flex and Bootstrap, facilitates easy user e
 ## Back End:
 Our backend is based on flask in python. It uses flask inbuilt methods to redirect and route our pages on the webapp.
 
-*How to use?* 
+*How to use?*
 
-Import into mySQL, the final version of our database, ```oCEO_v6.sql```. Import this file into your database using server>import>import from self-contained file option.
+1. Import the database schema `oCEO_v6.sql` into MySQL (Server > Data Import > Import from Self-Contained File).
+2. Create a dedicated MySQL user with access to the `oceo_management` database only.
+3. Copy `main_project/.env.example` to `main_project/.env` and fill in the values. Never commit `.env`.
+4. Install dependencies: `pip install -r main_project/requirements.txt`
+5. Run `python main_project/main_app.py`
 
-Go into the ```main_project``` folder. After this, run ```main_app.py``` file, and create a new student/professor user using the ```New User``` button. After this, login using created credentials through the ```Student``` or ```Professor``` buttons. After login, you can view various operations that can be done for that particular usertype.
+**Accounts.** There is no public sign-up. The admin creates student, professor and staff
+(Dean, SA JS, oCEO Coordinator) accounts from the Admin Portal using **Create User**, and hands the
+one-time temporary password to the user privately. Admin accounts are added directly in the database.
 
-For logging-in using others, which contains Admin, oCEO coordinator, Dean SA and Student Affairs Junior Superintendant, you have four different email ids:
-
-- dean@iitgn.ac.in
-- sa_js@iitgn.ac.in
-- joycee@iitgn.ac.in (as the oCEO coordinator)
-- admin@iitgn.ac.in
-
-password is same for all - 'admin'. Please select correct user type, or otherwise you would be redirected to a "bad credentials" page.
+**Staff passwords.** The sample data ships with placeholder staff passwords. Before going live, set a
+new password for every account in the `other` table: run `python main_project/admin_password.py` and
+use the hash it prints in `UPDATE other SET password='<hash>' WHERE email='<email>';`.

@@ -28,6 +28,8 @@
             <!-- <button class='btn' name="submit_button" value="pending_payments" type="submit">Pending Payments</button>  -->
             {% elif type == 'oceo_coordinator'%}
             <button class='btn' name="submit_button" value="time_card_approve" type="submit">Pending Timecards to Approve</button>
+            {% elif type == 'admin' %}
+            <button class='btn' name="submit_button" value="create_user" type="submit">Create User</button>
             {% endif %}
             <button class='btn' name="submit_button" value="logout" type="submit">Logout</button>
         </div>

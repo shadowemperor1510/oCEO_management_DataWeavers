@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Create User</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
+    <link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@300;400;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='newuser.css') }}">
+    <style>
+        .notice { padding: 12px 16px; border-radius: 6px; margin-bottom: 16px; }
+        .notice.error { background: #fdecea; color: #8a1c13; }
+        .notice.success { background: #e8f5e9; color: #1b5e20; }
+        .temp-password { font-family: monospace; font-size: 1.2em; background: #fff; padding: 4px 8px; border-radius: 4px; user-select: all; }
+        .staff-hidden.hide { display: none; }
+        .back { display: inline-block; margin-top: 16px; }
+    </style>
+</head>
+<body>
+    <form method="POST" autocomplete="off">
+        <h1>Create User</h1>
+
+        {% if created %}
+        <div class="notice success">
+            <p>Account created for <strong>{{ created.email }}</strong> ({{ created.user_type.replace('_', ' ') }}).</p>
+            <p>Temporary password (shown only once):<br>
+               <span class="temp-password">{{ created.temp_password }}</span></p>
+            <p>Give it to the user privately (not by group email or chat) and ask them to change it after first login.</p>
+        </div>
+        {% endif %}
+
+        {% if errors %}
+        <div class="notice error">
+            <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+        </div>
+        {% endif %}
+
+        <label for="user_type">User Type:</label>
+        <select id="user_type" name="user_type" required>
+            {% set selected = form.user_type if form else 'student' %}
+            {% for value, label in [('student','Student'),('professor','Professor'),('oceo_coordinator','oCEO Coordinator'),('sa_js','SA JS'),('dean','Dean')] %}
+            <option value="{{ value }}" {% if selected == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+
+        <label for="email">Email ID:</label>
+        <input type="email" id="email" name="email" maxlength="50" required value="{{ form.email if form else '' }}">
+
+        <div class="staff-hidden" id="person-fields">
+            <label for="user_id">Roll Number / Employee ID:</label>
+            <input type="text" id="user_id" name="user_id" inputmode="numeric" pattern="[0-9]{1,9}" value="{{ form.user_id if form else '' }}">
+
+            <label for="first_name">First Name:</label>
+            <input type="text" id="first_name" name="first_name" maxlength="45" value="{{ form.first_name if form else '' }}">
+
+            <label for="middle_name">Middle Name:</label>
+            <input type="text" id="middle_name" name="middle_name" maxlength="45" value="{{ form.middle_name if form else '' }}">
+
+            <label for="last_name">Last Name:</label>
+            <input type="text" id="last_name" name="last_name" maxlength="45" value="{{ form.last_name if form else '' }}">
+        </div>
+
+        <input type="submit" id="submit-btn" value="Create Account">
+        <a class="back" href="{{ url_for('after_login_other', type=type) }}">&larr; Back to Admin Portal</a>
+    </form>
+
+    <script>
+        // Staff accounts only need an email; students and professors also need ID and name.
+        (function () {
+            var select = document.getElementById('user_type');
+            var fields = document.getElementById('person-fields');
+            function update() {
+                var person = select.value === 'student' || select.value === 'professor';
+                fields.classList.toggle('hide', !person);
+                document.getElementById('user_id').required = person;
+                document.getElementById('first_name').required = person;
+            }
+            select.addEventListener('change', update);
+            update();
+        })();
+    </script>
+</body>
+</html>
