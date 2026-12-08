@@ -29,7 +29,128 @@ app.config["MYSQL_DB"] = os.environ.get("MYSQL_DB", "oceo_management")
 
 DEBUG = os.environ.get("FLASK_DEBUG", "0") == "1"
 
+# Session cookie hardening. Set SESSION_COOKIE_SECURE=0 only for local http testing.
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SESSION_COOKIE_SECURE", "1") == "1"
+app.config["PERMANENT_SESSION_LIFETIME"] = datetime.timedelta(hours=2)
+
 db = MySQL(app)
+
+# ------------------------------------------------------------------------------------------------------
+# ACCESS CONTROL
+# Every request is checked here before any page code runs. Anything not listed as public
+# requires a logged-in user whose role matches the URL (deny by default).
+
+STAFF_ROLES = {"admin", "dean", "sa_js", "oceo_coordinator"}
+
+# Label shown on the staff login form -> role stored in the `other` table
+STAFF_LOGIN_CHOICES = {
+    "Admin": "admin",
+    "Dean": "dean",
+    "SA JS": "sa_js",
+    "oCEO Coordinator": "oceo_coordinator",
+}
+
+# Staff pages that only some staff roles may open (all other /<type>/ pages: any staff role, own type only)
+STAFF_PAGE_ROLES = {
+    "timecard_for_payment": {"sa_js"},
+    "pending_payments": {"sa_js"},
+    "timecard_for_oceo_coordinator": {"oceo_coordinator"},
+}
+
+# Which applications each staff stage may act on (fixed strings, never user input)
+APPROVAL_STAGE_CONDITIONS = {
+    "faculty_approved": "approval = 'pending' AND faculty_approved = 0",
+    "oceo_coordinator_approved": "approval = 'pending' AND oceo_coordinator_approved = 0 AND faculty_approved = 1",
+    "SA_approved": "approval = 'pending' AND SA_approved = 0 AND faculty_approved = 1 AND oceo_coordinator_approved = 1",
+    "dean_approved": "approval = 'pending' AND dean_approved = 0 AND faculty_approved = 1 AND oceo_coordinator_approved = 1 AND SA_approved = 1",
+}
+
+PUBLIC_ENDPOINTS = {
+    "static", "index", "register", "login_student", "login_professor", "others_login",
+    "errorpage", "google", "google_auth", "logout", "professor_logout", "admin_logout",
+}
+
+# Professor pages that act on a job: the job must belong to the logged-in professor
+PROFESSOR_JOB_ENDPOINTS = {
+    "professor_job_page", "professor_assign_mentees", "professor_jobs_change_details",
+    "professor_delete_job", "professor_view_applications", "professor_approved_applications",
+    "professor_stop_accepting_applications",
+}
+
+# Student pages that act on a job the student must be approved for
+STUDENT_APPROVED_JOB_ENDPOINTS = {"student_timecard", "submit_timecard"}
+
+
+def _deny():
+    return redirect(url_for("errorpage"))
+
+
+def _query_one(sql, params):
+    cursor = db.connection.cursor()
+    cursor.execute(sql, params)
+    row = cursor.fetchone()
+    cursor.close()
+    return row
+
+
+def _is_approved_for_job(roll_number, job_id):
+    return _query_one(
+        "SELECT 1 FROM application_status WHERE roll_number = %s AND job_id = %s AND approval = 'approved';",
+        (roll_number, job_id),
+    ) is not None
+
+
+@app.before_request
+def enforce_access():
+    endpoint = request.endpoint
+    if endpoint is None:          # unknown URL -> normal 404
+        return None
+    if endpoint in PUBLIC_ENDPOINTS:
+        return None
+
+    role = session.get("role")
+    rule = request.url_rule.rule if request.url_rule else ""
+    args = request.view_args or {}
+
+    if rule.startswith("/student"):
+        if role != "student" or "roll_number" not in session:
+            return _deny()
+        roll_number = session["roll_number"]
+        if endpoint in STUDENT_APPROVED_JOB_ENDPOINTS and not _is_approved_for_job(roll_number, args.get("job_id")):
+            return _deny()
+        if endpoint == "student_apply_job":
+            open_job = _query_one("SELECT 1 FROM job WHERE job_id = %s AND is_available = 'yes';", (args.get("job_id"),))
+            already = _query_one("SELECT 1 FROM application_status WHERE job_id = %s AND roll_number = %s;",
+                                 (args.get("job_id"), roll_number))
+            if open_job is None or already is not None:
+                return _deny()
+        return None
+
+    if rule.startswith("/professor"):
+        if role != "professor" or "faculty_id" not in session:
+            return _deny()
+        if endpoint in PROFESSOR_JOB_ENDPOINTS:
+            job_id = args.get("job_id")
+            if _query_one("SELECT 1 FROM job WHERE job_id = %s AND faculty_id = %s;",
+                          (job_id, session["faculty_id"])) is None:
+                return _deny()
+            if endpoint == "professor_assign_mentees" and not _is_approved_for_job(args.get("roll_number"), job_id):
+                return _deny()
+        return None
+
+    if rule.startswith("/<type>/"):
+        url_type = args.get("type")
+        if role not in STAFF_ROLES or url_type != role or "email" not in session:
+            return _deny()
+        allowed = STAFF_PAGE_ROLES.get(endpoint)
+        if allowed is not None and role not in allowed:
+            return _deny()
+        return None
+
+    # Any other non-public route is closed until it is added above.
+    return _deny()
 
 # ------------------------------------------------------------------------------------------------------
 
@@ -188,7 +309,10 @@ def login_student():
             cursor.execute(sql, (email,))
             roll_number = cursor.fetchone()[0]
             cursor.close()
-            # ACTIVATES THE SESSION (logged in)
+            # ACTIVATES THE SESSION (logged in). Clear first so no stale role survives.
+            session.clear()
+            session.permanent = True
+            session["role"] = "student"
             session["roll_number"] = roll_number
             # Render a template with JavaScript to show a popup
             return redirect(url_for('after_login_student'))
@@ -211,6 +335,9 @@ def login_professor():
             cursor.execute(sql, (email,))
             faculty_id = cursor.fetchone()[0]
             cursor.close()
+            session.clear()
+            session.permanent = True
+            session["role"] = "professor"
             session["faculty_id"] = faculty_id
             return redirect(url_for('after_login_professor'))
             # return redirect(url_for("after_login_professor"))
@@ -540,7 +667,7 @@ def student_applied_jobs():
 
                 # Perform cascading deletes using SQL queries
                 cursor = db.connection.cursor()
-                sql_delete_application = "DELETE FROM application_status WHERE application_id = %s;"
+                sql_delete_application = "DELETE FROM application_status WHERE application_id = %s AND roll_number = %s;"
                 # sql_delete_job_application = f"DELETE FROM job_application WHERE application_id = {application_id};"
                 # sql_delete_student_application = f"DELETE FROM student_application WHERE application_id = {application_id};"
 
@@ -550,7 +677,7 @@ def student_applied_jobs():
                 # cursor.execute(sql_delete_job_application)
                 # db.connection.commit()
 
-                cursor.execute(sql_delete_application, (application_id,))
+                cursor.execute(sql_delete_application, (application_id, roll_number))
                 db.connection.commit()
                 cursor.close()
                 return redirect(url_for('student_applied_jobs'))
@@ -684,7 +811,7 @@ def change_password():
                 
 @app.route('/student/logout')
 def logout():
-    session.pop('roll_number', None)
+    session.clear()
     return redirect(url_for('index'))
 
 # ------------- END OF STUDENT -------------------------------------------------------------------------
@@ -1033,7 +1160,7 @@ def professor_view_applications(job_id):
                 cursor.execute("SELECT application_id FROM application_status WHERE job_id = %s;", (job_id,))
 
                 # cursor.execute(f"SELECT application_id FROM application_status WHERE job_id = {job_id};")
-                cursor.execute("UPDATE application_status SET faculty_approved = 1 WHERE application_id = %s;", (application_id,))
+                cursor.execute("UPDATE application_status SET faculty_approved = 1 WHERE application_id = %s AND job_id = %s;", (application_id, job_id))
                 db.connection.commit()
                 cursor.close()
                 return redirect(url_for('professor_view_applications', job_id=job_id))
@@ -1041,7 +1168,7 @@ def professor_view_applications(job_id):
                 application_id = request.form['application_id']
                 cursor = db.connection.cursor()
                 cursor.execute("SELECT application_id FROM application_status WHERE job_id = %s;", (job_id,))
-                cursor.execute("UPDATE application_status SET faculty_approved = 0 WHERE application_id = %s;", (application_id,))
+                cursor.execute("UPDATE application_status SET faculty_approved = 0 WHERE application_id = %s AND job_id = %s;", (application_id, job_id))
                 db.connection.commit()
                 cursor.close()
                 return redirect(url_for('professor_view_applications', job_id=job_id))
@@ -1054,7 +1181,7 @@ def professor_view_applications(job_id):
                 cursor.execute("SELECT application_id FROM application_status WHERE job_id = %s;", (job_id,))
 
                 # cursor.execute(f"SELECT application_id FROM application_status WHERE job_id = {job_id};")
-                cursor.execute("UPDATE application_status SET faculty_approved = 1 WHERE application_id = %s;", (application_id,))
+                cursor.execute("UPDATE application_status SET faculty_approved = 1 WHERE application_id = %s AND job_id = %s;", (application_id, job_id))
                 db.connection.commit()
                 cursor.close()
                 return redirect(url_for('professor_view_applications', job_id=job_id))
@@ -1062,60 +1189,7 @@ def professor_view_applications(job_id):
                 application_id = request.form['application_id']
                 cursor = db.connection.cursor()
                 cursor.execute("SELECT application_id FROM application_status WHERE job_id = %s;", (job_id,))
-                cursor.execute("UPDATE application_status SET faculty_approved = 0 WHERE application_id = %s;", (application_id,))
-                db.connection.commit()
-                cursor.close()
-                return redirect(url_for('professor_view_applications', job_id=job_id))
-        cursor = db.connection.cursor()
-        cursor.execute("SELECT application_status.application_id, application_status.roll_number, applied_student.first_name, applied_student.middle_name, applied_student.last_name, applied_student.cpi, applied_student.last_sem_spi, applied_student.on_probation, application_status.approval, application_status.statement_of_motivation FROM application_status JOIN applied_student ON application_status.roll_number = applied_student.roll_number WHERE application_status.job_id = %s and application_status.faculty_approved = 0;", (job_id,))
-        application_data = cursor.fetchall()
-        # cursor.execute("SHOW COLUMNS FROM application_status")
-        application_head = cursor.description
-        column_names = tuple(row[0] for row in application_head)
-        cursor.close()
-        return render_template('professor/view_applications.html', application_data=application_data, application_head=column_names, job_id=job_id)
-    else:
-        return redirect(url_for('errorpage'))
-
-def other_view_applications(job_id):
-    if "other_id" in session:
-        if request.method == 'POST':
-            if request.form['submit_button'] == 'approve':
-                application_id = request.form['application_id']
-                cursor = db.connection.cursor()
-                cursor.execute("SELECT application_id FROM application_status WHERE job_id = %s;", (job_id,))
-
-                # cursor.execute(f"SELECT application_id FROM application_status WHERE job_id = {job_id};")
-                cursor.execute("UPDATE application_status SET faculty_approved = 1 WHERE application_id = %s;", (application_id,))
-                db.connection.commit()
-                cursor.close()
-                return redirect(url_for('professor_view_applications', job_id=job_id))
-            elif request.form['submit_button'] == 'reject':
-                application_id = request.form['application_id']
-                cursor = db.connection.cursor()
-                cursor.execute("SELECT application_id FROM application_status WHERE job_id = %s;", (job_id,))
-                cursor.execute("UPDATE application_status SET faculty_approved = 0 WHERE application_id = %s;", (application_id,))
-                db.connection.commit()
-                cursor.close()
-                return redirect(url_for('professor_view_applications', job_id=job_id))
-        cursor = db.connection.cursor()
-        cursor.execute("SELECT application_status.application_id, application_status.roll_number, applied_student.first_name, applied_student.middle_name, applied_student.last_name, applied_student.cpi, applied_student.last_sem_spi, applied_student.on_probation, application_status.approval, application_status.statement_of_motivation FROM application_status JOIN applied_student ON application_status.roll_number = applied_student.roll_number WHERE application_status.job_id = %s and application_status.faculty_approved = 0;", (job_id,))
-        if request.method == 'POST':
-            if request.form['submit_button'] == 'approve':
-                application_id = request.form['application_id']
-                cursor = db.connection.cursor()
-                cursor.execute("SELECT application_id FROM application_status WHERE job_id = %s;", (job_id,))
-
-                # cursor.execute(f"SELECT application_id FROM application_status WHERE job_id = {job_id};")
-                cursor.execute("UPDATE application_status SET faculty_approved = 1 WHERE application_id = %s;", (application_id,))
-                db.connection.commit()
-                cursor.close()
-                return redirect(url_for('professor_view_applications', job_id=job_id))
-            elif request.form['submit_button'] == 'reject':
-                application_id = request.form['application_id']
-                cursor = db.connection.cursor()
-                cursor.execute("SELECT application_id FROM application_status WHERE job_id = %s;", (job_id,))
-                cursor.execute("UPDATE application_status SET faculty_approved = 0 WHERE application_id = %s;", (application_id,))
+                cursor.execute("UPDATE application_status SET faculty_approved = 0 WHERE application_id = %s AND job_id = %s;", (application_id, job_id))
                 db.connection.commit()
                 cursor.close()
                 return redirect(url_for('professor_view_applications', job_id=job_id))
@@ -1162,7 +1236,7 @@ def professor_approved_applications(job_id):  # cHanged this.
                 application_id = request.form['application_id']
                 cursor = db.connection.cursor()
                 cursor.execute("SELECT application_id FROM application_status WHERE job_id = %s;", (job_id,))
-                cursor.execute("UPDATE application_status SET approval = 'rejected' WHERE application_id = %s;", (application_id,))
+                cursor.execute("UPDATE application_status SET approval = 'rejected' WHERE application_id = %s AND job_id = %s;", (application_id, job_id))
                 db.connection.commit()
                 cursor.close()
                 return redirect(url_for('professor_approved_applications', job_id=job_id))
@@ -1188,7 +1262,7 @@ def professor_timecard_for_review():
                 roll_number = request.form['roll_number']
                 month = request.form['month']
                 cursor = db.connection.cursor()
-                cursor.execute("UPDATE time_card SET faculty_approval = 'approved' WHERE job_id = %s AND roll_number = %s AND month = %s;", (job_id, roll_number, month))
+                cursor.execute("UPDATE time_card SET faculty_approval = 'approved' WHERE job_id = %s AND roll_number = %s AND month = %s AND job_id IN (SELECT job_id FROM job WHERE faculty_id = %s);", (job_id, roll_number, month, session['faculty_id']))
                 db.connection.commit()
                 cursor.close()
                 return redirect(url_for('professor_timecard_for_review'))
@@ -1197,7 +1271,7 @@ def professor_timecard_for_review():
                 roll_number = request.form['roll_number']
                 month = request.form['month']
                 cursor = db.connection.cursor()
-                cursor.execute("UPDATE time_card SET faculty_approval = 'rejected' WHERE job_id = %s AND roll_number = %s AND month = %s;", (job_id, roll_number, month))
+                cursor.execute("UPDATE time_card SET faculty_approval = 'rejected' WHERE job_id = %s AND roll_number = %s AND month = %s AND job_id IN (SELECT job_id FROM job WHERE faculty_id = %s);", (job_id, roll_number, month, session['faculty_id']))
                 db.connection.commit()
                 cursor.close()
                 return redirect(url_for('professor_timecard_for_review'))
@@ -1226,7 +1300,7 @@ def professor_stop_accepting_applications(job_id):
 
 @app.route('/professor/logout')
 def professor_logout():
-    session.pop('faculty_id', None)
+    session.clear()
     return redirect(url_for('index'))
 # ------------------------------------------------------------------------------------------------------
 #----------------------Others-----------------------------------------------------------------
@@ -1245,73 +1319,19 @@ def others_login():
         # cursor.close()
 
         if authenticate(email, password, "others"):
-            # ACTIVATES THE SESSION (logged in)
+            role = STAFF_LOGIN_CHOICES.get(userType)
+            cursor = db.connection.cursor()
+            cursor.execute("SELECT user_type FROM other WHERE email = %s;", (email,))
+            row = cursor.fetchone()
+            cursor.close()
+            # The role picked on the login form must match the role stored for this account.
+            if role is None or row is None or row[0] != role:
+                return redirect(url_for("errorpage"))
+            session.clear()
+            session.permanent = True
+            session["role"] = role
             session["email"] = email
-            if userType == 'Admin':
-                cursor = db.connection.cursor()
-                sql = "SELECT email FROM other WHERE user_type = 'admin';"
-                cursor.execute(sql)
-                admin_email =  cursor.fetchone()[0]
-                cursor.close()
-
-                if admin_email == email :
-                    return redirect(url_for("after_login_other", type = 'admin'))
-                else:
-                    return redirect(url_for("errorpage"))
-            elif userType == 'Dean':
-                cursor = db.connection.cursor()
-                sql = "SELECT email FROM other WHERE user_type = 'dean';"
-                cursor.execute(sql)
-                admin_email =  cursor.fetchone()[0]
-                cursor.close()
-
-                if admin_email == email :
-                    return redirect(url_for("after_login_other", type = 'dean'))
-                else:
-                    return redirect(url_for("errorpage"))
-                
-            elif userType == 'SA JS':
-                cursor = db.connection.cursor()
-                sql = "SELECT email FROM other WHERE user_type = 'sa_js';"
-                cursor.execute(sql)
-                admin_email =  cursor.fetchone()[0]
-                cursor.close()
-
-                if admin_email == email :
-                    return redirect(url_for("after_login_other", type = 'sa_js'))
-                else:
-                    return redirect(url_for("errorpage"))
-                
-            elif userType == 'oCEO Coordinator':
-                cursor = db.connection.cursor()
-                sql = "SELECT email FROM other WHERE user_type = 'oceo_coordinator';"
-                cursor.execute(sql)
-                admin_email =  cursor.fetchone()[0]
-                cursor.close()
-
-                if admin_email == email :
-                    return redirect(url_for("after_login_other", type = 'oceo_coordinator'))
-                else:
-                    return redirect(url_for("errorpage"))
-            # elif userType =='accounts':
-            #     cursor = db.connection.cursor()
-            #     sql = "SELECT email FROM other WHERE user_type = 'accounts';"
-            #     cursor.execute(sql)
-            #     admin_email =  cursor.fetchone()[0]
-            #     # admin_email = cursor.fetchall()[0]
-            #     print("33333333333333333333333333333333333333333333333333333333333333333333333")
-            #     print("33333333333333333333333333333333333333333333333333333333333333333333333")
-            #     print(admin_email)
-            #     print("33333333333333333333333333333333333333333333333333333333333333333333333")
-            #     print("33333333333333333333333333333333333333333333333333333333333333333333333")
-            #     cursor.close()
-
-            #     if admin_email == email :
-            #         return redirect(url_for("after_login_other", type = 'accounts'))
-            #     else:
-            #         return redirect(url_for("errorpage", message="Invalid Credentials for accounts login"))    
-                
-            
+            return redirect(url_for("after_login_other", type=role))
         else:
             return redirect(url_for("errorpage", message="Invalid Credentials for <type> login"))
     return render_template('others.html')
@@ -1414,7 +1434,7 @@ def pending_payments(type):
                 month = request.form['month']
                 cursor = db.connection.cursor() 
                 cursor.execute("LOCK TABLES time_card WRITE")
-                cursor.execute("UPDATE time_card SET payment_status ='done'  WHERE job_id = %s AND roll_number = %s AND month = %s;", (job_id, roll_number, month))
+                cursor.execute("UPDATE time_card SET payment_status ='done' WHERE job_id = %s AND roll_number = %s AND month = %s AND faculty_approval = 'approved' AND oceo_coordinator_approval = 'approved';", (job_id, roll_number, month))
                 db.connection.commit()
                 cursor.execute('UNLOCK TABLES')
                 cursor.close()
@@ -1439,13 +1459,10 @@ def timecard_for_payment(type):
                 job_id = request.form['job_id']
                 roll_number = request.form['roll_number']
                 month = request.form['month']
-                print("#"*10)
-                print(job_id, roll_number, month)
-                print("#"*10)
 
                 cursor = db.connection.cursor()
                 cursor.execute("LOCK TABLES time_card  WRITE")
-                cursor.execute("UPDATE time_card SET payment_status ='done'  WHERE job_id = %s AND roll_number = %s AND month = %s;", (job_id, roll_number, month))
+                cursor.execute("UPDATE time_card SET payment_status ='done' WHERE job_id = %s AND roll_number = %s AND month = %s AND faculty_approval = 'approved' AND oceo_coordinator_approval = 'approved';", (job_id, roll_number, month))
                 db.connection.commit()
                 cursor.execute("UNLOCK TABLES")
                 cursor.close()
@@ -1510,15 +1527,16 @@ def review_application(type):
             perm = 'oceo_coordinator_approved'
         else:
             return redirect(url_for('errorpage'))
+        stage_cond = APPROVAL_STAGE_CONDITIONS[perm]
         if request.method == 'POST':
             if request.form['submit_button'] == 'Approve':
                 application_id = request.form['application_id']
                 cursor = db.connection.cursor()
                 cursor.execute("LOCK TABLES application_status WRITE")
                 # cursor.execute(f"SELECT application_id FROM application_status WHERE job_id = {job_id};")
-                cursor.execute(f"UPDATE application_status SET {perm} = 1 WHERE application_id = %s;", (application_id,))
                 if perm == 'dean_approved':
-                    cursor.execute("UPDATE application_status SET approval = 'approved' WHERE application_id = %s;", (application_id,))
+                    cursor.execute(f"UPDATE application_status SET approval = 'approved' WHERE application_id = %s AND {stage_cond};", (application_id,))
+                cursor.execute(f"UPDATE application_status SET {perm} = 1 WHERE application_id = %s AND {stage_cond};", (application_id,))
                 db.connection.commit()
                 cursor.execute("UNLOCK TABLES")
                 cursor.close()
@@ -1528,22 +1546,14 @@ def review_application(type):
                 cursor = db.connection.cursor()
                 cursor.execute("LOCK TABLES application_status WRITE")
                 # cursor.execute(f"SELECT application_id FROM application_status WHERE job_id = {job_id};")
-                cursor.execute(f"UPDATE application_status SET {perm}= 0 WHERE application_id = %s;", (application_id,))
-                cursor.execute("UPDATE application_status SET approval = 'rejected' WHERE application_id = %s;", (application_id,))
+                cursor.execute(f"UPDATE application_status SET approval = 'rejected' WHERE application_id = %s AND {stage_cond};", (application_id,))
                 db.connection.commit()
                 cursor.execute("UNLOCK TABLES")
                 cursor.close()
                 return redirect(url_for('review_application',type=type))
             
         cursor = db.connection.cursor()
-        if perm == 'faculty_approved':
-            query = f'SELECT * FROM application_status WHERE {perm} = 0;'
-        elif perm == 'oceo_coordinator_approved':
-            query = f'SELECT * FROM application_status WHERE {perm} = 0 and faculty_approved = 1;'
-        elif perm == 'SA_approved':
-            query = f'SELECT * FROM application_status WHERE {perm} = 0 and faculty_approved = 1 and oceo_coordinator_approved = 1;'
-        elif perm == 'dean_approved':
-            query = f'SELECT * FROM application_status WHERE {perm} = 0 and faculty_approved = 1 and oceo_coordinator_approved = 1 and SA_approved = 1;'
+        query = f'SELECT * FROM application_status WHERE {stage_cond};'
         # query = f'SELECT * FROM application_status WHERE {perm} = 0;'
         cursor.execute(query)
         application_data = cursor.fetchall()
@@ -1565,7 +1575,7 @@ def timecard_for_oceo_coordinator(type):
                 month = request.form["month"]
                 cursor = db.connection.cursor()
                 cursor.execute(
-                    "UPDATE time_card SET oceo_coordinator_approval='approved' WHERE job_id = %s AND roll_number = %s AND month = %s;", (job_id, roll_number, month)
+                    "UPDATE time_card SET oceo_coordinator_approval='approved' WHERE job_id = %s AND roll_number = %s AND month = %s AND oceo_coordinator_approval = 'pending';", (job_id, roll_number, month)
                 )
                 db.connection.commit()
                 cursor.close()
@@ -1592,7 +1602,7 @@ def timecard_for_oceo_coordinator(type):
 
 @app.route('/<type>/logout')
 def admin_logout(type):
-    session.pop('email', None)
+    session.clear()
     return redirect(url_for('index'))
 
 if __name__ == "__main__":
