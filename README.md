@@ -1,5 +1,9 @@
 # oCEO Management System
 
+**This repo is archived.**
+
+Further maintained in a new private repo: https://github.com/shadowemperor1510/oceo-dbms-dw
+
 This repository contains a simple yet elegant implementation of the on-Campus Employment Opportunities (oCEO) at IITGN. It facilitates easy creation and deletion of jobs by the faculty offering them, and an easy view of payment processing status for a student availing the opportunity.
 
 ## Front End:
